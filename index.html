@@ -1,0 +1,954 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Snake Game</title>
+    <style>
+        body {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            margin: 0;
+            background-color: #2c3e50; /* Dark background */
+            font-family: 'Press Start 2P', cursive, monospace; /* Pixel font or fallback */
+            color: #ecf0f1; /* Light text color */
+            overflow: hidden; /* Prevent scrollbars */
+        }
+        canvas {
+            background-color: #34495e; /* Canvas background */
+            border: 5px solid #2980b9; /* Border around canvas */
+            display: block; /* Remove extra space below canvas */
+        }
+        #game-container {
+            position: relative;
+            width: 720px; /* Canvas width */
+            height: 720px; /* Canvas height */
+        }
+        #hud {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            font-size: 18px;
+            color: #ecf0f1;
+            text-shadow: 2px 2px #2c3e50;
+        }
+        .overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background-color: rgba(0, 0, 0, 0.7);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            color: white;
+            font-size: 30px;
+            text-align: center;
+            visibility: hidden; /* Hidden by default */
+        }
+        .overlay.visible {
+            visibility: visible;
+        }
+        .overlay p {
+            margin: 10px 0;
+        }
+        @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap'); /* Optional pixel font */
+    </style>
+</head>
+<body>
+    <div id="game-container">
+        <canvas id="gameCanvas" width="720" height="720"></canvas>
+        <div id="hud">
+            绿方分数: <span id="score1">0</span> | 蓝方分数: <span id="score2">0</span> | Time: <span id="gameTimer">05:00</span> <br>
+            Status: <span id="status">Playing</span>
+        </div>
+        <div id="pausedOverlay" class="overlay">
+            <p>PAUSED</p>
+            <p style="font-size: 20px;">(P/Space 继续)</p>
+        </div>
+        <div id="gameOverOverlay" class="overlay">
+            <p id="gameOverText"></p>
+            <p style="font-size: 20px;">按 R 重开</p>
+        </div>
+    </div>
+
+    <script>
+        // Game Constants
+        const GRID_COLS = 80;
+        const GRID_ROWS = 80;
+        const CELL_SIZE = 9; // 720 / 80 = 9
+                    const TICK_MS = 80; // Reduced from 120 to 80 for smoother gameplay
+        const GAME_DURATION_SECONDS = 5 * 60; // 5 minutes
+        const MAX_FOOD_COUNT = 20; // Number of food items to maintain on screen
+        const TOXIC_SIZE = 3; // Toxic food is 3x3
+        const TOXIC_SPAWN_INTERVAL_MS = 30_000; // every 30s spawn one toxic
+        const BOMB_SIZE = 3; // 3x3
+        const BOMB_RADIUS = 5; // cells
+        const BOMB_ARM_TIME_MS = 5_000; // explode after 5s if not touched
+        const BOMB_SPAWN_START_MS = 120_000; // start spawning bombs after 2 minutes
+        const BOMB_SPAWN_INTERVAL_MS = 60_000; // every minute
+
+        // Colors
+        const SNAKE_COLOR_GREEN = '#27ae60'; // Emerald green for Green Team
+        const SNAKE_COLOR_BLUE = '#3498db';  // Peter River blue for Blue Team
+        const FOOD_COLOR = '#e74c3c'; // Alizarin red
+        const BACKGROUND_COLOR = '#34495e'; // Canvas background
+        const GRID_LINE_COLOR = '#4a627a'; // Lighter shade for grid lines
+        const TOXIC_COLOR = '#8e44ad'; // Purple
+        const BOMB_COLOR = '#f1c40f'; // Yellow for bomb body
+        const BOMB_EXPLOSION_COLOR = 'rgba(231, 76, 60, 0.5)'; // semi-transparent red
+        // Enhanced snake palette
+        const GREEN_BORDER_COLOR = '#1e8449';
+        const GREEN_BASE_COLOR = '#2ecc71';
+        const GREEN_HIGHLIGHT_COLOR = '#58d68d';
+        const BLUE_BORDER_COLOR = '#2e86c1';
+        const BLUE_BASE_COLOR = '#5dade2';
+        const BLUE_HIGHLIGHT_COLOR = '#85c1e9';
+        const SHADOW_COLOR = 'rgba(0,0,0,0.15)';
+
+        // Game State Variables
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const hudScore1 = document.getElementById('score1');
+        const hudScore2 = document.getElementById('score2');
+        const hudStatus = document.getElementById('status');
+        const pausedOverlay = document.getElementById('pausedOverlay');
+        const gameOverOverlay = document.getElementById('gameOverOverlay');
+        const gameOverText = document.getElementById('gameOverText');
+        const gameTimer = document.getElementById('gameTimer');
+
+        let snake1 = [];
+        let snake2 = [];
+        let occupiedCells = new Set(); // Stores "x,y" strings for quick lookup
+        let foods = []; // Array to hold multiple food items
+        let toxicFoods = []; // Array of toxic food {x,y,size}
+        let bombs = []; // Array of bombs {x,y,spawnAt,explodeAt,isExploding,explosionEndAt}
+        let score1 = 0;
+        let score2 = 0;
+        let winner = null; // null, 'player1', 'player2', 'draw'
+        let direction1 = { x: 1, y: 0 }; // Initial direction: right for Green Team
+        let pendingDirection1 = { x: 1, y: 0 }; // For input buffering for Green Team
+        let direction2 = { x: -1, y: 0 }; // Initial direction: left for Blue Team
+        let pendingDirection2 = { x: -1, y: 0 }; // For input buffering for Blue Team
+        let isPaused = false;
+        let isGameOver = false;
+        let lastTickTime = 0;
+        let animationFrameId = null;
+        let gameStartTime = 0; // Timestamp when the game started
+        let remainingTime = GAME_DURATION_SECONDS; // Initialize remaining time
+        let isAccelerating1 = false; // Green team acceleration state
+        let isAccelerating2 = false; // Blue team acceleration state
+        let growth1 = 0; // pending growth segments for green team
+        let growth2 = 0; // pending growth segments for blue team
+        let lastToxicSpawnAt = 0;
+        let lastBombSpawnAt = 0;
+        let dpr = 1; // device pixel ratio for crisp rendering
+        let particles = []; // simple particle effects for pickups/explosions
+
+        // --- Game Initialization ---
+        function initGame() {
+            snake1 = [
+                { x: 15, y: 30 }, // 绿方初始位置 (adjust for new grid size)
+                { x: 14, y: 30 },
+                { x: 13, y: 30 }
+            ];
+            snake2 = [
+                { x: GRID_COLS - 16, y: 30 }, // 蓝方初始位置 (adjust for new grid size)
+                { x: GRID_COLS - 15, y: 30 },
+                { x: GRID_COLS - 14, y: 30 }
+            ];
+            occupiedCells.clear();
+            snake1.forEach(segment => occupiedCells.add(`${segment.x},${segment.y}`));
+            snake2.forEach(segment => occupiedCells.add(`${segment.x},${segment.y}`));
+
+            score1 = 0;
+            score2 = 0;
+            winner = null;
+            direction1 = { x: 1, y: 0 };
+            pendingDirection1 = { x: 1, y: 0 };
+            direction2 = { x: -1, y: 0 };
+            pendingDirection2 = { x: -1, y: 0 };
+            isPaused = false;
+            isGameOver = false;
+            lastTickTime = 0;
+            gameStartTime = performance.now(); // Record game start time
+            isAccelerating1 = false;
+            isAccelerating2 = false;
+            growth1 = 0;
+            growth2 = 0;
+            toxicFoods = [];
+            bombs = [];
+            lastToxicSpawnAt = gameStartTime;
+            lastBombSpawnAt = 0;
+
+            initFoods(); // Generate initial multiple food items
+            updateHUD();
+            hideOverlay(pausedOverlay);
+            hideOverlay(gameOverOverlay);
+
+            setupHiDPI();
+
+            if (animationFrameId) {
+                cancelAnimationFrame(animationFrameId);
+            }
+            animationFrameId = requestAnimationFrame(gameLoop);
+        }
+
+        // --- Game Loop ---
+        function gameLoop(currentTime) {
+            if (!isGameOver && !isPaused) {
+                // Calculate effective tick rate based on acceleration
+                const effectiveTickMs1 = isAccelerating1 ? TICK_MS / 2 : TICK_MS;
+                const effectiveTickMs2 = isAccelerating2 ? TICK_MS / 2 : TICK_MS;
+
+                // Use the faster tick rate if either player is accelerating
+                const effectiveTickMs = Math.min(effectiveTickMs1, effectiveTickMs2);
+
+                if (currentTime - lastTickTime > effectiveTickMs) {
+                    update(currentTime);
+                    lastTickTime = currentTime;
+                }
+            }
+            draw();
+            animationFrameId = requestAnimationFrame(gameLoop);
+        }
+
+        // --- Game Logic Update ---
+        function update(currentTime) {
+            // Check game duration
+            const elapsedTimeSeconds = Math.floor((currentTime - gameStartTime) / 1000);
+            remainingTime = GAME_DURATION_SECONDS - elapsedTimeSeconds;
+
+            if (remainingTime <= 0 && !isGameOver) {
+                isGameOver = true;
+                if (score1 > score2) {
+                    winner = 'player1';
+                } else if (score2 > score1) {
+                    winner = 'player2';
+                } else {
+                    winner = 'draw';
+                }
+                updateHUD();
+                showOverlay(gameOverOverlay);
+                return;
+            }
+
+            // Adopt pending direction for green team
+            if (!isOppositeDirection(direction1, pendingDirection1)) {
+                direction1 = { ...pendingDirection1 };
+            }
+
+            // Adopt pending direction for blue team
+            if (!isOppositeDirection(direction2, pendingDirection2)) {
+                direction2 = { ...pendingDirection2 };
+            }
+
+            const head1 = snake1[0];
+            let nextHead1 = { x: head1.x + direction1.x, y: head1.y + direction1.y };
+
+            const head2 = snake2[0];
+            let nextHead2 = { x: head2.x + direction2.x, y: head2.y + direction2.y };
+
+            // Implement screen wrapping (穿屏)
+            if (nextHead1.x < 0) nextHead1.x = GRID_COLS - 1;
+            else if (nextHead1.x >= GRID_COLS) nextHead1.x = 0;
+            if (nextHead1.y < 0) nextHead1.y = GRID_ROWS - 1;
+            else if (nextHead1.y >= GRID_ROWS) nextHead1.y = 0;
+
+            if (nextHead2.x < 0) nextHead2.x = GRID_COLS - 1;
+            else if (nextHead2.x >= GRID_COLS) nextHead2.x = 0;
+            if (nextHead2.y < 0) nextHead2.y = GRID_ROWS - 1;
+            else if (nextHead2.y >= GRID_ROWS) nextHead2.y = 0;
+
+            let p1Collision = false;
+            let p2Collision = false;
+
+            // Boundary check is now handled by wrapping, so no direct game over from walls
+            // Timed spawns: toxic every 30s; bombs after 2min every 1min
+            if (currentTime - lastToxicSpawnAt >= TOXIC_SPAWN_INTERVAL_MS) {
+                generateToxicFood();
+                lastToxicSpawnAt = currentTime;
+            }
+            if (currentTime - gameStartTime >= BOMB_SPAWN_START_MS && currentTime - lastBombSpawnAt >= BOMB_SPAWN_INTERVAL_MS) {
+                generateBomb(currentTime);
+                lastBombSpawnAt = currentTime;
+            }
+
+            // 2. Food check (supporting NxN foods) and toxic
+            let eatenFoodIndex1 = -1;
+            for (let i = 0; i < foods.length; i++) {
+                const food = foods[i];
+                const size = food.size || 2;
+                let hit = false;
+                for (let dx = 0; dx < size && !hit; dx++) {
+                    for (let dy = 0; dy < size && !hit; dy++) {
+                        if (nextHead1.x === food.x + dx && nextHead1.y === food.y + dy) {
+                            hit = true;
+                        }
+                    }
+                }
+                if (hit) { eatenFoodIndex1 = i; break; }
+            }
+
+            let eatenFoodIndex2 = -1;
+            for (let i = 0; i < foods.length; i++) {
+                const food = foods[i];
+                const size = food.size || 2;
+                let hit = false;
+                for (let dx = 0; dx < size && !hit; dx++) {
+                    for (let dy = 0; dy < size && !hit; dy++) {
+                        if (nextHead2.x === food.x + dx && nextHead2.y === food.y + dy) {
+                            hit = true;
+                        }
+                    }
+                }
+                if (hit) { eatenFoodIndex2 = i; break; }
+            }
+
+            // Toxic checks
+            let eatenToxic1 = -1;
+            for (let i = 0; i < toxicFoods.length; i++) {
+                const t = toxicFoods[i];
+                let hit = false;
+                for (let dx = 0; dx < TOXIC_SIZE && !hit; dx++) {
+                    for (let dy = 0; dy < TOXIC_SIZE && !hit; dy++) {
+                        if (nextHead1.x === t.x + dx && nextHead1.y === t.y + dy) hit = true;
+                    }
+                }
+                if (hit) { eatenToxic1 = i; break; }
+            }
+            let eatenToxic2 = -1;
+            for (let i = 0; i < toxicFoods.length; i++) {
+                const t = toxicFoods[i];
+                let hit = false;
+                for (let dx = 0; dx < TOXIC_SIZE && !hit; dx++) {
+                    for (let dy = 0; dy < TOXIC_SIZE && !hit; dy++) {
+                        if (nextHead2.x === t.x + dx && nextHead2.y === t.y + dy) hit = true;
+                    }
+                }
+                if (hit) { eatenToxic2 = i; break; }
+            }
+
+            // Temporarily remove tails from occupiedCells for proper collision detection with new head positions
+            const removedTail1 = (snake1.length > 0) ? snake1[snake1.length - 1] : null;
+            const removedTail2 = (snake2.length > 0) ? snake2[snake2.length - 1] : null;
+            if (removedTail1) occupiedCells.delete(`${removedTail1.x},${removedTail1.y}`);
+            if (removedTail2) occupiedCells.delete(`${removedTail2.x},${removedTail2.y}`);
+
+            // 4. Self-collision and other snake collision checks
+            if (occupiedCells.has(`${nextHead1.x},${nextHead1.y}`)) {
+                p1Collision = true;
+            }
+            if (occupiedCells.has(`${nextHead2.x},${nextHead2.y}`)) {
+                p2Collision = true;
+            }
+
+            // Head-to-head collision
+            if (nextHead1.x === nextHead2.x && nextHead1.y === nextHead2.y) {
+                p1Collision = true;
+                p2Collision = true;
+            }
+
+            // Determine game over state and winner based on collision
+            if (p1Collision && p2Collision) {
+                winner = 'draw';
+                isGameOver = true;
+            } else if (p1Collision) { // Green team collided
+                winner = 'player2'; // Blue team wins
+                isGameOver = true;
+            } else if (p2Collision) { // Blue team collided
+                winner = 'player1'; // Green team wins
+                isGameOver = true;
+            }
+
+            if (isGameOver) {
+                updateHUD();
+                showOverlay(gameOverOverlay);
+                return;
+            }
+
+            // 5. Insert new heads
+            snake1.unshift(nextHead1);
+            snake2.unshift(nextHead2);
+
+            // Update occupiedCells with new head positions
+            occupiedCells.add(`${nextHead1.x},${nextHead1.y}`);
+            occupiedCells.add(`${nextHead2.x},${nextHead2.y}`);
+
+            // 3. Tail handling with growth counters (after all collision checks)
+            if (growth1 > 0) {
+                growth1--;
+                if (removedTail1) occupiedCells.add(`${removedTail1.x},${removedTail1.y}`);
+            } else {
+                snake1.pop();
+            }
+            if (growth2 > 0) {
+                growth2--;
+                if (removedTail2) occupiedCells.add(`${removedTail2.x},${removedTail2.y}`);
+            } else {
+                snake2.pop();
+            }
+
+            // Toxic consumption effects (-2 length) no replacement
+            if (eatenToxic1 !== -1) {
+                // Reduce length by 2 (prefer consuming growth buffer first)
+                reduceLength(snake1, 2);
+                toxicFoods.splice(eatenToxic1, 1);
+            }
+            if (eatenToxic2 !== -1) {
+                reduceLength(snake2, 2);
+                toxicFoods.splice(eatenToxic2, 1);
+            }
+
+            // 6. Food consumption, growth and replenishment
+            const p1Ate = (eatenFoodIndex1 !== -1);
+            const p2Ate = (eatenFoodIndex2 !== -1);
+            if (p1Ate) {
+                const f = foods[eatenFoodIndex1];
+                const inc = (f && (f.size || 2) === 3) ? 2 : 1;
+                growth1 += inc;
+                score1++;
+            }
+            if (p2Ate) {
+                // If both ate the same food index, still grant growth to both
+                const f = foods[eatenFoodIndex2];
+                const inc = (f && (f.size || 2) === 3) ? 2 : 1;
+                growth2 += inc;
+                score2++;
+            }
+            if (p1Ate || p2Ate) {
+                if (p1Ate && p2Ate && eatenFoodIndex1 === eatenFoodIndex2) {
+                    // Both ate the same food
+                    foods.splice(eatenFoodIndex1, 1);
+                    generateSingleFood();
+                } else {
+                    // Remove in descending index order to keep positions valid
+                    const idxs = [];
+                    if (p1Ate) idxs.push(eatenFoodIndex1);
+                    if (p2Ate) idxs.push(eatenFoodIndex2);
+                    idxs.sort((a,b) => b - a).forEach(() => {
+                        foods.splice(idxs.shift(), 1);
+                        generateSingleFood();
+                    });
+                }
+            }
+
+            // Bomb updates: trigger by touch or timer, apply damage and explosion
+            updateBombsAndDamage(currentTime);
+
+            // Death by zero length
+            if (snake1.length === 0) {
+                winner = 'player2';
+                isGameOver = true;
+            }
+            if (snake2.length === 0) {
+                winner = 'player1';
+                isGameOver = true;
+            }
+            if (isGameOver) {
+                updateHUD();
+                showOverlay(gameOverOverlay);
+                return;
+            }
+
+            updateHUD();
+        }
+
+        // --- Drawing ---
+        function draw() {
+            // Clear and background
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.fillStyle = BACKGROUND_COLOR;
+            ctx.fillRect(0, 0, canvas.width / dpr, canvas.height / dpr);
+
+            // Draw grid lines
+            ctx.strokeStyle = GRID_LINE_COLOR;
+            ctx.lineWidth = 0.5;
+            for (let i = 0; i <= GRID_COLS; i++) {
+                ctx.beginPath();
+                ctx.moveTo(i * CELL_SIZE, 0);
+                ctx.lineTo(i * CELL_SIZE, canvas.height / dpr);
+                ctx.stroke();
+            }
+            for (let i = 0; i <= GRID_ROWS; i++) {
+                ctx.beginPath();
+                ctx.moveTo(0, i * CELL_SIZE);
+                ctx.lineTo(canvas.width / dpr, i * CELL_SIZE);
+                ctx.stroke();
+            }
+
+            // Draw snake for green team with rounded segments
+            drawSnake(snake1, direction1, GREEN_BORDER_COLOR, GREEN_BASE_COLOR, GREEN_HIGHLIGHT_COLOR);
+            // Draw eyes for green snake head
+            ctx.fillStyle = '#e74c3c'; // Red for eyes
+            const head1 = snake1[0];
+            if (direction1.x === 1) { // Moving right
+                ctx.fillRect(head1.x * CELL_SIZE + CELL_SIZE * 0.6, head1.y * CELL_SIZE + CELL_SIZE * 0.2, CELL_SIZE * 0.2, CELL_SIZE * 0.2);
+                ctx.fillRect(head1.x * CELL_SIZE + CELL_SIZE * 0.6, head1.y * CELL_SIZE + CELL_SIZE * 0.6, CELL_SIZE * 0.2, CELL_SIZE * 0.2);
+            } else if (direction1.x === -1) { // Moving left
+                ctx.fillRect(head1.x * CELL_SIZE + CELL_SIZE * 0.2, head1.y * CELL_SIZE + CELL_SIZE * 0.2, CELL_SIZE * 0.2, CELL_SIZE * 0.2);
+                ctx.fillRect(head1.x * CELL_SIZE + CELL_SIZE * 0.2, head1.y * CELL_SIZE + CELL_SIZE * 0.6, CELL_SIZE * 0.2, CELL_SIZE * 0.2);
+            } else if (direction1.y === -1) { // Moving up
+                ctx.fillRect(head1.x * CELL_SIZE + CELL_SIZE * 0.2, head1.y * CELL_SIZE + CELL_SIZE * 0.2, CELL_SIZE * 0.2, CELL_SIZE * 0.2);
+                ctx.fillRect(head1.x * CELL_SIZE + CELL_SIZE * 0.6, head1.y * CELL_SIZE + CELL_SIZE * 0.2, CELL_SIZE * 0.2, CELL_SIZE * 0.2);
+            } else if (direction1.y === 1) { // Moving down
+                ctx.fillRect(head1.x * CELL_SIZE + CELL_SIZE * 0.2, head1.y * CELL_SIZE + CELL_SIZE * 0.6, CELL_SIZE * 0.2, CELL_SIZE * 0.2);
+                ctx.fillRect(head1.x * CELL_SIZE + CELL_SIZE * 0.6, head1.y * CELL_SIZE + CELL_SIZE * 0.6, CELL_SIZE * 0.2, CELL_SIZE * 0.2);
+            }
+
+            // Draw snake for blue team
+            drawSnake(snake2, direction2, BLUE_BORDER_COLOR, BLUE_BASE_COLOR, BLUE_HIGHLIGHT_COLOR);
+            // Draw eyes for blue snake head
+            ctx.fillStyle = '#e74c3c'; // Red for eyes
+            const head2 = snake2[0];
+            if (direction2.x === 1) { // Moving right
+                ctx.fillRect(head2.x * CELL_SIZE + CELL_SIZE * 0.6, head2.y * CELL_SIZE + CELL_SIZE * 0.2, CELL_SIZE * 0.2, CELL_SIZE * 0.2);
+                ctx.fillRect(head2.x * CELL_SIZE + CELL_SIZE * 0.6, head2.y * CELL_SIZE + CELL_SIZE * 0.6, CELL_SIZE * 0.2, CELL_SIZE * 0.2);
+            } else if (direction2.x === -1) { // Moving left
+                ctx.fillRect(head2.x * CELL_SIZE + CELL_SIZE * 0.2, head2.y * CELL_SIZE + CELL_SIZE * 0.2, CELL_SIZE * 0.2, CELL_SIZE * 0.2);
+                ctx.fillRect(head2.x * CELL_SIZE + CELL_SIZE * 0.2, head2.y * CELL_SIZE + CELL_SIZE * 0.6, CELL_SIZE * 0.2, CELL_SIZE * 0.2);
+            } else if (direction2.y === -1) { // Moving up
+                ctx.fillRect(head2.x * CELL_SIZE + CELL_SIZE * 0.2, head2.y * CELL_SIZE + CELL_SIZE * 0.2, CELL_SIZE * 0.2, CELL_SIZE * 0.2);
+                ctx.fillRect(head2.x * CELL_SIZE + CELL_SIZE * 0.6, head2.y * CELL_SIZE + CELL_SIZE * 0.2, CELL_SIZE * 0.2, CELL_SIZE * 0.2);
+            } else if (direction2.y === 1) { // Moving down
+                ctx.fillRect(head2.x * CELL_SIZE + CELL_SIZE * 0.2, head2.y * CELL_SIZE + CELL_SIZE * 0.6, CELL_SIZE * 0.2, CELL_SIZE * 0.2);
+                ctx.fillRect(head2.x * CELL_SIZE + CELL_SIZE * 0.6, head2.y * CELL_SIZE + CELL_SIZE * 0.6, CELL_SIZE * 0.2, CELL_SIZE * 0.2);
+            }
+
+            // Draw all food items (size can be 2 or 3)
+            ctx.fillStyle = FOOD_COLOR;
+            foods.forEach(foodItem => {
+                const size = foodItem.size || 2;
+                for (let dx = 0; dx < size; dx++) {
+                    for (let dy = 0; dy < size; dy++) {
+                        ctx.fillRect((foodItem.x + dx) * CELL_SIZE, (foodItem.y + dy) * CELL_SIZE, CELL_SIZE, CELL_SIZE);
+                    }
+                }
+            });
+
+            // Draw toxic foods
+            ctx.fillStyle = TOXIC_COLOR;
+            toxicFoods.forEach(t => {
+                for (let dx = 0; dx < TOXIC_SIZE; dx++) {
+                    for (let dy = 0; dy < TOXIC_SIZE; dy++) {
+                        ctx.fillRect((t.x + dx) * CELL_SIZE, (t.y + dy) * CELL_SIZE, CELL_SIZE, CELL_SIZE);
+                    }
+                }
+            });
+
+            // Draw bombs and explosions
+            bombs.forEach(b => {
+                if (b.isExploding) {
+                    // draw explosion radius circle approximation with filled squares
+                    ctx.fillStyle = BOMB_EXPLOSION_COLOR;
+                    const cx = b.x + Math.floor(BOMB_SIZE / 2);
+                    const cy = b.y + Math.floor(BOMB_SIZE / 2);
+                    for (let x = cx - BOMB_RADIUS; x <= cx + BOMB_RADIUS; x++) {
+                        for (let y = cy - BOMB_RADIUS; y <= cy + BOMB_RADIUS; y++) {
+                            const dx = x - cx;
+                            const dy = y - cy;
+                            if (dx*dx + dy*dy <= BOMB_RADIUS*BOMB_RADIUS) {
+                                if (x >= 0 && x < GRID_COLS && y >= 0 && y < GRID_ROWS) {
+                                    ctx.fillRect(x * CELL_SIZE, y * CELL_SIZE, CELL_SIZE, CELL_SIZE);
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    const blink = (Math.sin(performance.now() / 200) + 1) / 2; // 0..1
+                    const alpha = 0.7 + 0.3 * blink;
+                    ctx.fillStyle = `rgba(241, 196, 15, ${alpha.toFixed(2)})`;
+                    for (let dx = 0; dx < BOMB_SIZE; dx++) {
+                        for (let dy = 0; dy < BOMB_SIZE; dy++) {
+                            ctx.fillRect((b.x + dx) * CELL_SIZE, (b.y + dy) * CELL_SIZE, CELL_SIZE, CELL_SIZE);
+                        }
+                    }
+                }
+            });
+
+            // Draw particles (tiny rectangles that fade)
+            particles.forEach(p => {
+                ctx.fillStyle = p.color;
+                ctx.globalAlpha = Math.max(0, p.ttl / p.maxTtl);
+                ctx.fillRect(p.x * CELL_SIZE + p.ox, p.y * CELL_SIZE + p.oy, 2, 2);
+                ctx.globalAlpha = 1;
+            });
+        }
+
+        function drawSnake(snake, headDir, borderColor, baseColor, highlightColor) {
+            for (let i = 0; i < snake.length; i++) {
+                const seg = snake[i];
+                const isHead = (i === 0);
+                const isTail = (i === snake.length - 1);
+                let tailDir = { x: 0, y: 0 };
+                if (isTail && snake.length > 1) {
+                    const prev = snake[i - 1];
+                    tailDir = { x: seg.x - prev.x, y: seg.y - prev.y };
+                }
+                drawSegmentRounded(seg.x, seg.y, isHead, isTail, headDir, tailDir, borderColor, baseColor, highlightColor);
+            }
+        }
+
+        function drawSegmentRounded(x, y, isHead, isTail, headDir, tailDir, borderColor, baseColor, highlightColor) {
+            // shadow
+            ctx.fillStyle = SHADOW_COLOR;
+            ctx.fillRect(x * CELL_SIZE + 1, y * CELL_SIZE + 1, CELL_SIZE, CELL_SIZE);
+            // border
+            ctx.fillStyle = borderColor;
+            ctx.fillRect(x * CELL_SIZE, y * CELL_SIZE, CELL_SIZE, CELL_SIZE);
+            // inner size tweaks
+            const bodyInset = Math.max(1, Math.floor(CELL_SIZE * 0.18));
+            const headInset = Math.max(1, Math.floor(CELL_SIZE * 0.14));
+            const tailInset = Math.max(2, Math.floor(CELL_SIZE * 0.28));
+            const inset = isHead ? headInset : (isTail ? tailInset : bodyInset);
+            ctx.fillStyle = baseColor;
+            ctx.fillRect(x * CELL_SIZE + inset, y * CELL_SIZE + inset, CELL_SIZE - inset * 2, CELL_SIZE - inset * 2);
+            // corner shave with background to fake roundness
+            const shave = Math.max(1, Math.floor(CELL_SIZE * 0.12));
+            ctx.fillStyle = BACKGROUND_COLOR;
+            // four corners
+            ctx.fillRect(x * CELL_SIZE, y * CELL_SIZE, shave, shave);
+            ctx.fillRect(x * CELL_SIZE + CELL_SIZE - shave, y * CELL_SIZE, shave, shave);
+            ctx.fillRect(x * CELL_SIZE, y * CELL_SIZE + CELL_SIZE - shave, shave, shave);
+            ctx.fillRect(x * CELL_SIZE + CELL_SIZE - shave, y * CELL_SIZE + CELL_SIZE - shave, shave, shave);
+            // head extra roundness at the front side
+            if (isHead) {
+                const pad = shave;
+                if (headDir.x === 1) {
+                    ctx.fillRect(x * CELL_SIZE + CELL_SIZE - pad, y * CELL_SIZE + pad, pad, CELL_SIZE - pad * 2);
+                } else if (headDir.x === -1) {
+                    ctx.fillRect(x * CELL_SIZE, y * CELL_SIZE + pad, pad, CELL_SIZE - pad * 2);
+                } else if (headDir.y === -1) {
+                    ctx.fillRect(x * CELL_SIZE + pad, y * CELL_SIZE, CELL_SIZE - pad * 2, pad);
+                } else if (headDir.y === 1) {
+                    ctx.fillRect(x * CELL_SIZE + pad, y * CELL_SIZE + CELL_SIZE - pad, CELL_SIZE - pad * 2, pad);
+                }
+                // highlight dot
+                ctx.fillStyle = highlightColor;
+                ctx.fillRect(x * CELL_SIZE + inset, y * CELL_SIZE + inset, Math.max(1, Math.floor(inset / 1.5)), Math.max(1, Math.floor(inset / 1.5)));
+            }
+            // tail tapering at end opposite to body
+            if (isTail) {
+                ctx.fillStyle = BACKGROUND_COLOR;
+                const tip = Math.max(1, Math.floor(CELL_SIZE * 0.2));
+                if (tailDir.x === 1) {
+                    ctx.fillRect(x * CELL_SIZE + CELL_SIZE - tip, y * CELL_SIZE + tip, tip, CELL_SIZE - tip * 2);
+                } else if (tailDir.x === -1) {
+                    ctx.fillRect(x * CELL_SIZE, y * CELL_SIZE + tip, tip, CELL_SIZE - tip * 2);
+                } else if (tailDir.y === -1) {
+                    ctx.fillRect(x * CELL_SIZE + tip, y * CELL_SIZE, CELL_SIZE - tip * 2, tip);
+                } else if (tailDir.y === 1) {
+                    ctx.fillRect(x * CELL_SIZE + tip, y * CELL_SIZE + CELL_SIZE - tip, CELL_SIZE - tip * 2, tip);
+                }
+            }
+        }
+
+        function setupHiDPI() {
+            dpr = Math.max(1, Math.floor(window.devicePixelRatio || 1));
+            const cssWidth = 720;
+            const cssHeight = 720;
+            canvas.style.width = cssWidth + 'px';
+            canvas.style.height = cssHeight + 'px';
+            canvas.width = cssWidth * dpr;
+            canvas.height = cssHeight * dpr;
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        }
+
+        // --- Input Handling ---
+        document.addEventListener('keydown', e => {
+            // Handle restart (R key) when game is over
+            if (isGameOver && e.key.toLowerCase() === 'r') {
+                restartGame();
+                return;
+            }
+
+            // Handle pause/unpause (P or Space) if game is not over
+            if (e.key.toLowerCase() === 'p' || e.key === ' ') {
+                if (!isGameOver) {
+                    togglePause();
+                }
+                return;
+            }
+
+            if (isPaused || isGameOver) {
+                return;
+            }
+
+            // 绿方 (WASD) input
+            let newDir1 = null; // Will be set only if a WASD key is pressed
+            switch (e.key.toLowerCase()) {
+                case 'w':
+                    newDir1 = { x: 0, y: -1 };
+                    break;
+                case 's':
+                    newDir1 = { x: 0, y: 1 };
+                    break;
+                case 'a':
+                    newDir1 = { x: -1, y: 0 };
+                    break;
+                case 'd':
+                    newDir1 = { x: 1, y: 0 };
+                    break;
+                case 'shift': // Left Shift for player 1 acceleration
+                    if (e.location === KeyboardEvent.DOM_KEY_LOCATION_LEFT) {
+                        isAccelerating1 = true;
+                    }
+                    break;
+            }
+
+            // 蓝方 (Arrow Keys) input
+            let newDir2 = null; // Will be set only if an Arrow key is pressed
+            switch (e.key) {
+                case 'ArrowUp':
+                    newDir2 = { x: 0, y: -1 };
+                    break;
+                case 'ArrowDown':
+                    newDir2 = { x: 0, y: 1 };
+                    break;
+                case 'ArrowLeft':
+                    newDir2 = { x: -1, y: 0 };
+                    break;
+                case 'ArrowRight':
+                    newDir2 = { x: 1, y: 0 };
+                    break;
+                case 'Shift': // Right Shift for player 2 acceleration
+                    if (e.location === KeyboardEvent.DOM_KEY_LOCATION_RIGHT) {
+                        isAccelerating2 = true;
+                    }
+                    break;
+            }
+
+            // Apply pendingDirection updates only if a key relevant to that player was pressed
+            // and it's not a 180-degree turn.
+            if (newDir1 && !isOppositeDirection(direction1, newDir1)) {
+                pendingDirection1 = newDir1;
+            }
+            if (newDir2 && !isOppositeDirection(direction2, newDir2)) {
+                pendingDirection2 = newDir2;
+            }
+        });
+
+        document.addEventListener('keyup', e => {
+            if (e.key.toLowerCase() === 'shift') {
+                if (e.location === KeyboardEvent.DOM_KEY_LOCATION_LEFT) {
+                    isAccelerating1 = false;
+                } else if (e.location === KeyboardEvent.DOM_KEY_LOCATION_RIGHT) {
+                    isAccelerating2 = false;
+                }
+            }
+        });
+
+        // Checks if the new direction is directly opposite to the current direction
+        function isOppositeDirection(currentDir, newDir) {
+            return (currentDir.x === -newDir.x && currentDir.y === -newDir.y);
+        }
+
+        // --- Helper Functions ---
+            // Generates a single food item at a random empty cell with size choice (10% 3x3, else 2x2)
+            function generateSingleFood() {
+                const size = Math.random() < 0.1 ? 3 : 2;
+                let pos;
+                const minMargin = 2;
+                const maxX = Math.max(minMargin, GRID_COLS - size - minMargin);
+                const maxY = Math.max(minMargin, GRID_ROWS - size - minMargin);
+                do {
+                    pos = {
+                        x: Math.floor(Math.random() * (maxX - minMargin + 1)) + minMargin,
+                        y: Math.floor(Math.random() * (maxY - minMargin + 1)) + minMargin,
+                        size
+                    };
+                    // Ensure no overlap with snakes for any covered cell
+                    let conflict = false;
+                    for (let dx = 0; dx < size && !conflict; dx++) {
+                        for (let dy = 0; dy < size && !conflict; dy++) {
+                            if (occupiedCells.has(`${pos.x + dx},${pos.y + dy}`)) conflict = true;
+                        }
+                    }
+                    if (!conflict) { break; }
+                } while (true);
+                foods.push(pos);
+            }
+
+            function generateToxicFood() {
+                let pos;
+                const size = TOXIC_SIZE;
+                const minMargin = 2;
+                const maxX = Math.max(minMargin, GRID_COLS - size - minMargin);
+                const maxY = Math.max(minMargin, GRID_ROWS - size - minMargin);
+                do {
+                    pos = {
+                        x: Math.floor(Math.random() * (maxX - minMargin + 1)) + minMargin,
+                        y: Math.floor(Math.random() * (maxY - minMargin + 1)) + minMargin
+                    };
+                    let conflict = false;
+                    for (let dx = 0; dx < size && !conflict; dx++) {
+                        for (let dy = 0; dy < size && !conflict; dy++) {
+                            if (occupiedCells.has(`${pos.x + dx},${pos.y + dy}`)) conflict = true;
+                        }
+                    }
+                    if (!conflict) break;
+                } while (true);
+                toxicFoods.push({ x: pos.x, y: pos.y, size });
+            }
+
+            function generateBomb(nowMs) {
+                let pos;
+                const size = BOMB_SIZE;
+                const minMargin = 2;
+                const maxX = Math.max(minMargin, GRID_COLS - size - minMargin);
+                const maxY = Math.max(minMargin, GRID_ROWS - size - minMargin);
+                do {
+                    pos = {
+                        x: Math.floor(Math.random() * (maxX - minMargin + 1)) + minMargin,
+                        y: Math.floor(Math.random() * (maxY - minMargin + 1)) + minMargin
+                    };
+                    let conflict = false;
+                    for (let dx = 0; dx < size && !conflict; dx++) {
+                        for (let dy = 0; dy < size && !conflict; dy++) {
+                            if (occupiedCells.has(`${pos.x + dx},${pos.y + dy}`)) conflict = true;
+                        }
+                    }
+                    if (!conflict) break;
+                } while (true);
+                bombs.push({ x: pos.x, y: pos.y, spawnAt: nowMs, explodeAt: nowMs + BOMB_ARM_TIME_MS, isExploding: false, explosionEndAt: 0 });
+            }
+
+            function updateBombsAndDamage(nowMs) {
+                // Trigger by timer
+                bombs.forEach(b => {
+                    if (!b.isExploding && nowMs >= b.explodeAt) {
+                        b.isExploding = true;
+                        b.explosionEndAt = nowMs + 1000; // 1s
+                    }
+                });
+                // Trigger by touch
+                bombs.forEach(b => {
+                    if (b.isExploding) return;
+                    let touched = false;
+                    for (let dx = 0; dx < BOMB_SIZE && !touched; dx++) {
+                        for (let dy = 0; dy < BOMB_SIZE && !touched; dy++) {
+                            const bx = b.x + dx, by = b.y + dy;
+                            const h1 = snake1[0], h2 = snake2[0];
+                            if ((h1 && h1.x === bx && h1.y === by) || (h2 && h2.x === bx && h2.y === by)) {
+                                touched = true;
+                            }
+                        }
+                    }
+                    if (touched) {
+                        b.isExploding = true;
+                        b.explosionEndAt = nowMs + 1000;
+                    }
+                });
+                // Apply explosion damage and cleanup
+                bombs = bombs.filter(b => {
+                    if (!b.isExploding) return true;
+                    const cx = b.x + Math.floor(BOMB_SIZE / 2);
+                    const cy = b.y + Math.floor(BOMB_SIZE / 2);
+                    // Damage snakes within radius (once per tick while exploding)
+                    function damageSnake(snake, amount) {
+                        // If any segment within radius, apply damage once
+                        let hit = false;
+                        for (let i = 0; i < snake.length; i++) {
+                            const seg = snake[i];
+                            const dx = seg.x - cx;
+                            const dy = seg.y - cy;
+                            if (dx*dx + dy*dy <= BOMB_RADIUS*BOMB_RADIUS) { hit = true; break; }
+                        }
+                        if (hit) reduceLength(snake, amount);
+                    }
+                    damageSnake(snake1, 3);
+                    damageSnake(snake2, 3);
+                    if (nowMs >= b.explosionEndAt) {
+                        return false; // remove bomb after explosion ends
+                    }
+                    return true;
+                });
+            }
+
+            function reduceLength(snake, amount) {
+                for (let i = 0; i < amount && snake.length > 0; i++) {
+                    const tail = snake.pop();
+                    occupiedCells.delete(`${tail.x},${tail.y}`);
+                }
+            }
+
+        // Initializes the game with MAX_FOOD_COUNT food items
+        function initFoods() {
+            foods = []; // Clear any existing foods
+            // occupiedCells will be cleared by initGame, then repopulated by snakes
+            // Foods are not added to occupiedCells in this version
+            // snake1 and snake2 are populated first in initGame, then occupiedCells is built from them
+            // We ensure food doesn't spawn on snakes in generateSingleFood
+            for (let i = 0; i < MAX_FOOD_COUNT; i++) {
+                generateSingleFood();
+            }
+        }
+
+        // Updates the Head-Up Display (Score and Status)
+        function updateHUD() {
+            hudScore1.textContent = score1;
+            hudScore2.textContent = score2;
+
+            // Update timer display
+            const minutes = Math.floor(Math.max(0, remainingTime) / 60);
+            const seconds = Math.floor(Math.max(0, remainingTime) % 60);
+            gameTimer.textContent = `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+
+            let statusText = 'Playing';
+            if (isPaused) {
+                statusText = 'Paused';
+            } else if (isGameOver) {
+                if (winner === 'player1') {
+                    statusText = '绿方获胜！';
+                    gameOverText.textContent = '绿方获胜！';
+                } else if (winner === 'player2') {
+                    statusText = '蓝方获胜！';
+                    gameOverText.textContent = '蓝方获胜！';
+                } else if (winner === 'draw') {
+                    statusText = '平局！';
+                    gameOverText.textContent = '平局！';
+                } else {
+                    statusText = '游戏结束'; // Fallback, should not happen if winner is set correctly
+                    gameOverText.textContent = '游戏结束';
+                }
+            }
+            hudStatus.textContent = statusText;
+        }
+
+        // Toggles the pause state of the game
+        function togglePause() {
+            isPaused = !isPaused;
+            if (isPaused) {
+                showOverlay(pausedOverlay);
+            } else {
+                hideOverlay(pausedOverlay);
+                // Reset lastTickTime to prevent the game from performing multiple ticks immediately after unpausing
+                lastTickTime = performance.now(); 
+            }
+            updateHUD();
+        }
+
+        // Shows a given overlay element
+        function showOverlay(overlayElement) {
+            overlayElement.classList.add('visible');
+        }
+
+        // Hides a given overlay element
+        function hideOverlay(overlayElement) {
+            overlayElement.classList.remove('visible');
+        }
+
+        // Restarts the game
+        function restartGame() {
+            initGame();
+        }
+
+        // Initial call to start the game when the page loads
+        initGame();
+    </script>
+</body>
+</html>
